@@ -66,6 +66,7 @@ export const DuaReader: React.FC<DuaReaderProps> = ({
 
   // Audio state
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [isBuffering, setIsBuffering] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
   const [currentVerseIndex, setCurrentVerseIndex] = useState<number>(0);
@@ -110,6 +111,9 @@ export const DuaReader: React.FC<DuaReaderProps> = ({
     audioEngine.setListeners({
       onPlayStateChange: (playing) => {
         if (isMounted) setIsPlaying(playing);
+      },
+      onBuffering: (buffering) => {
+        if (isMounted) setIsBuffering(buffering);
       },
       onTimeUpdate: (time, dur, verseIdx) => {
         if (isMounted) {
@@ -360,14 +364,21 @@ export const DuaReader: React.FC<DuaReaderProps> = ({
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 shadow-xs border ${
                 isPlaying
                   ? 'bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-600'
-                  : 'bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-800 dark:text-emerald-300 border-emerald-600/30'
+                  : isBuffering
+                    ? 'bg-amber-600/20 text-amber-800 dark:text-amber-200 border-amber-500/40'
+                    : 'bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-800 dark:text-emerald-300 border-emerald-600/30'
               }`}
-              title={isPlaying ? 'إيقاف التلاوة الصوتية مؤقتاً' : 'استماع لتلاوة الدعاء'}
+              title={isPlaying ? 'إيقاف التلاوة الصوتية مؤقتاً' : isBuffering ? 'جاري تحميل التلاوة...' : 'استماع لتلاوة الدعاء'}
             >
               {isPlaying ? (
                 <>
                   <Pause className="w-3.5 h-3.5 fill-current" />
                   <span>إيقاف ⏸️</span>
+                </>
+              ) : isBuffering ? (
+                <>
+                  <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                  <span>جاري البدء...</span>
                 </>
               ) : (
                 <>

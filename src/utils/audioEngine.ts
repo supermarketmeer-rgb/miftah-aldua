@@ -23,6 +23,8 @@ class AudioEngine {
   private isTTSMode: boolean = false;
   private ttsUtterance: SpeechSynthesisUtterance | null = null;
   private ttsTimer: any = null;
+  private wantsToPlay: boolean = false;
+  private playTimeoutTimer: any = null;
 
   public isPlaying: boolean = false;
   public isBuffering: boolean = false;
@@ -42,7 +44,7 @@ class AudioEngine {
 
   private initAudioElement() {
     this.audio = new Audio();
-    this.audio.preload = 'metadata';
+    this.audio.preload = 'auto';
 
     this.audio.addEventListener('timeupdate', () => {
       if (!this.audio || this.isTTSMode) return;
@@ -62,11 +64,13 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('waiting', () => {
+      if (!this.wantsToPlay) return;
       this.isBuffering = true;
       this.listeners.onBuffering?.(true);
     });
 
     this.audio.addEventListener('playing', () => {
+      clearTimeout(this.playTimeoutTimer);
       this.isBuffering = false;
       this.isPlaying = true;
       this.listeners.onBuffering?.(false);
@@ -88,9 +92,15 @@ class AudioEngine {
 
     this.audio.addEventListener('error', (e) => {
       console.warn('Audio stream encounter, switching gracefully to smart speech recitation:', e);
+      clearTimeout(this.playTimeoutTimer);
       this.isBuffering = false;
       this.listeners.onBuffering?.(false);
-      this.listeners.onError?.('التسجيل الصوتي غير متاح حالياً، جاري استخدام قارئ النظام الذكي');
+      if (this.wantsToPlay && !this.isTTSMode) {
+        this.isTTSMode = true;
+        this.playCurrentVerseTTS();
+      } else {
+        this.listeners.onError?.('التسجيل الصوتي غير متاح حالياً، جاري استخدام قارئ النظام الذكي');
+      }
     });
 
     this.initMediaSessionHandlers();
@@ -215,6 +225,7 @@ class AudioEngine {
 
   public async play(): Promise<void> {
     if (!this.currentDua) return;
+    this.wantsToPlay = true;
 
     if (this.isTTSMode) {
       this.playCurrentVerseTTS();
@@ -226,12 +237,38 @@ class AudioEngine {
     }
 
     if (this.audio) {
+      clearTimeout(this.playTimeoutTimer);
+
+      // Show buffering immediately if audio stream is not ready yet
+      if (this.audio.readyState < 3) {
+        this.isBuffering = true;
+        this.listeners.onBuffering?.(true);
+      }
+
+      // Fast fallback watchdog: if external stream hangs > 4.5s, switch to built-in Arabic reciter so audio always starts
+      this.playTimeoutTimer = setTimeout(() => {
+        if (this.wantsToPlay && !this.isPlaying && !this.isTTSMode) {
+          console.warn('External audio stream timed out after 4.5s, switching to smart Arabic recitation');
+          try {
+            this.audio?.pause();
+          } catch {}
+          this.isBuffering = false;
+          this.listeners.onBuffering?.(false);
+          this.isTTSMode = true;
+          this.playCurrentVerseTTS();
+        }
+      }, 4500);
+
       try {
         const playPromise = this.audio.play();
         if (playPromise !== undefined) {
           await playPromise;
         }
       } catch (err: any) {
+        clearTimeout(this.playTimeoutTimer);
+        this.isBuffering = false;
+        this.listeners.onBuffering?.(false);
+        if (!this.wantsToPlay) return;
         console.warn('Playback error with external audio, offering TTS recitation:', err);
         // Fallback to TTS recitation smoothly
         this.isTTSMode = true;
@@ -241,6 +278,10 @@ class AudioEngine {
   }
 
   public pause(): void {
+    this.wantsToPlay = false;
+    clearTimeout(this.playTimeoutTimer);
+    this.isBuffering = false;
+    this.listeners.onBuffering?.(false);
     if (this.isTTSMode) {
       this.pauseTTS();
       return;
@@ -252,7 +293,7 @@ class AudioEngine {
   }
 
   public togglePlay(): void {
-    if (this.isPlaying) {
+    if (this.isPlaying || this.isBuffering) {
       this.pause();
     } else {
       this.play();
@@ -260,6 +301,10 @@ class AudioEngine {
   }
 
   public stop(): void {
+    this.wantsToPlay = false;
+    clearTimeout(this.playTimeoutTimer);
+    this.isBuffering = false;
+    this.listeners.onBuffering?.(false);
     if (this.audio) {
       this.audio.pause();
       this.audio.currentTime = 0;
@@ -463,7 +508,7 @@ class AudioEngine {
 
   private pauseTTS() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.pause();
+      window.speechSynthesis.cancel();
     }
     clearTimeout(this.ttsTimer);
     this.isPlaying = false;
