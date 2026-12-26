@@ -245,10 +245,10 @@ class AudioEngine {
         this.listeners.onBuffering?.(true);
       }
 
-      // Fast fallback watchdog: if external stream hangs > 4.5s, switch to built-in Arabic reciter so audio always starts
+      // Watchdog: give external stream up to 18s to connect and buffer before falling back to Arabic TTS
       this.playTimeoutTimer = setTimeout(() => {
         if (this.wantsToPlay && !this.isPlaying && !this.isTTSMode) {
-          console.warn('External audio stream timed out after 4.5s, switching to smart Arabic recitation');
+          console.warn('External audio stream timed out after 18s, switching to smart Arabic recitation');
           try {
             this.audio?.pause();
           } catch {}
@@ -257,7 +257,7 @@ class AudioEngine {
           this.isTTSMode = true;
           this.playCurrentVerseTTS();
         }
-      }, 4500);
+      }, 18000);
 
       try {
         const playPromise = this.audio.play();
@@ -430,20 +430,53 @@ class AudioEngine {
   // ==========================================
   // Smart Arabic Speech Recitation (TTS)
   // ==========================================
-  private playCurrentVerseTTS() {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !this.currentDua) {
-      this.simulateVerseTimer();
-      return;
-    }
+  private handleTTSVerseComplete = () => {
+    if (!this.isPlaying) return;
 
-    window.speechSynthesis.cancel();
-    clearTimeout(this.ttsTimer);
+    if (this.repeatMode === 'verse') {
+      this.playCurrentVerseTTS();
+    } else if (this.currentVerseIndex < (this.currentDua?.verses.length || 0) - 1) {
+      this.currentVerseIndex += 1;
+      this.currentTime = this.currentVerseIndex * 8;
+      this.listeners.onTimeUpdate?.(this.currentTime, this.duration, this.currentVerseIndex);
+      this.playCurrentVerseTTS();
+    } else {
+      this.handleTrackEnded();
+    }
+  };
+
+  private playCurrentVerseTTS() {
+    if (typeof window === 'undefined' || !this.currentDua) return;
 
     const verse = this.currentDua.verses[this.currentVerseIndex];
     if (!verse) {
       this.handleTrackEnded();
       return;
     }
+
+    // 1. Prefer Android Native TTS Bridge inside APK WebView (reliable Arabic audio)
+    const androidTTS = (window as any).AndroidTTS;
+    if (androidTTS && typeof androidTTS.isAvailable === 'function' && androidTTS.isAvailable()) {
+      window.removeEventListener('android-tts-ended', this.handleTTSVerseComplete);
+      window.addEventListener('android-tts-ended', this.handleTTSVerseComplete, { once: true });
+
+      this.isPlaying = true;
+      this.updateMediaSessionState('playing');
+      this.listeners.onPlayStateChange?.(true);
+      androidTTS.speak(verse.textAr, 0.85 * this.playbackRate);
+      return;
+    }
+
+    // 2. Fallback to browser Web Speech API
+    if (!('speechSynthesis' in window)) {
+      this.isPlaying = false;
+      this.listeners.onPlayStateChange?.(false);
+      this.listeners.onError?.('تعذر تشغيل الصوت، يرجى التحقق من اتصال الإنترنت');
+      return;
+    }
+
+    window.speechSynthesis.cancel();
+    clearTimeout(this.ttsTimer);
 
     const utterance = new SpeechSynthesisUtterance(verse.textAr);
     utterance.lang = 'ar-SA';
@@ -464,51 +497,28 @@ class AudioEngine {
     };
 
     utterance.onend = () => {
-      if (!this.isPlaying) return;
-
-      if (this.repeatMode === 'verse') {
-        this.playCurrentVerseTTS();
-      } else if (this.currentVerseIndex < (this.currentDua?.verses.length || 0) - 1) {
-        this.currentVerseIndex += 1;
-        this.currentTime = this.currentVerseIndex * 8;
-        this.listeners.onTimeUpdate?.(this.currentTime, this.duration, this.currentVerseIndex);
-        this.playCurrentVerseTTS();
-      } else {
-        this.handleTrackEnded();
-      }
+      this.handleTTSVerseComplete();
     };
 
     utterance.onerror = (e) => {
-      console.warn('Speech synthesis utterance error, falling back to gentle pacing:', e);
-      this.simulateVerseTimer();
+      console.warn('Speech synthesis utterance error:', e);
+      this.isPlaying = false;
+      this.updateMediaSessionState('none');
+      this.listeners.onPlayStateChange?.(false);
+      this.listeners.onError?.('تعذر تشغيل الصوت، يرجى التحقق من اتصال الإنترنت');
     };
 
     this.ttsUtterance = utterance;
     window.speechSynthesis.speak(utterance);
   }
 
-  private simulateVerseTimer() {
-    this.isPlaying = true;
-    this.listeners.onPlayStateChange?.(true);
-    clearTimeout(this.ttsTimer);
-    this.ttsTimer = setTimeout(() => {
-      if (!this.isPlaying) return;
-      if (this.repeatMode === 'verse') {
-        this.playCurrentVerseTTS();
-      } else if (this.currentVerseIndex < (this.currentDua?.verses.length || 0) - 1) {
-        this.currentVerseIndex += 1;
-        this.currentTime = this.currentVerseIndex * 8;
-        this.listeners.onTimeUpdate?.(this.currentTime, this.duration, this.currentVerseIndex);
-        this.playCurrentVerseTTS();
-      } else {
-        this.handleTrackEnded();
-      }
-    }, 7000 / this.playbackRate);
-  }
-
   private pauseTTS() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (typeof window !== 'undefined') {
+      (window as any).AndroidTTS?.stop?.();
+      window.removeEventListener('android-tts-ended', this.handleTTSVerseComplete);
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     }
     clearTimeout(this.ttsTimer);
     this.isPlaying = false;
@@ -517,8 +527,12 @@ class AudioEngine {
   }
 
   private stopTTS() {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (typeof window !== 'undefined') {
+      (window as any).AndroidTTS?.stop?.();
+      window.removeEventListener('android-tts-ended', this.handleTTSVerseComplete);
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     }
     clearTimeout(this.ttsTimer);
     this.isPlaying = false;

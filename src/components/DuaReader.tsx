@@ -67,6 +67,7 @@ export const DuaReader: React.FC<DuaReaderProps> = ({
   // Audio state
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isBuffering, setIsBuffering] = useState<boolean>(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
   const [currentVerseIndex, setCurrentVerseIndex] = useState<number>(0);
@@ -114,6 +115,14 @@ export const DuaReader: React.FC<DuaReaderProps> = ({
       },
       onBuffering: (buffering) => {
         if (isMounted) setIsBuffering(buffering);
+      },
+      onError: (msg) => {
+        if (isMounted) {
+          setAudioError(msg);
+          setTimeout(() => {
+            if (isMounted) setAudioError(null);
+          }, 4000);
+        }
       },
       onTimeUpdate: (time, dur, verseIdx) => {
         if (isMounted) {
@@ -427,6 +436,15 @@ export const DuaReader: React.FC<DuaReaderProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Subtle Audio Notice */}
+      {audioError && (
+        <div className="w-full max-w-3xl mx-auto px-4 pt-2">
+          <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-900 dark:text-amber-200 px-3 py-2 text-xs text-center font-medium">
+            {audioError}
+          </div>
+        </div>
+      )}
 
       {/* Reader Settings Drawer (Inline accordion or popup) */}
       {showSettingsDrawer && (
