@@ -18,12 +18,6 @@ export const RECITERS: Reciter[] = [
     name: 'Basim Al-Karbalaei',
     nameAr: 'باسم الكربلائي (تسجيل صوتي)',
     origin: 'العراق'
-  },
-  {
-    id: 'tts',
-    name: 'System Reciter',
-    nameAr: 'قارئ النظام الناطق (تلاوة آلية لجميع الأدعية دون إنترنت)',
-    origin: 'محرك النطق العربي المدمج'
   }
 ];
 

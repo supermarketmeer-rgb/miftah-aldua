@@ -727,7 +727,7 @@ export const INITIAL_DUAS: Dua[] = [
     fullText: 'يَا مَنْ أَرْجُوهُ لِكُلِّ خَيْرٍ وَآمَنُ سَخَطَهُ عِنْدَ كُلِّ شَرٍّ...',
     audioTracks: {
       abathar: {
-        url: 'https://archive.org/download/duas_arabic_audio_mp3/Dua_e_Bahaa.mp3',
+        url: 'https://mp3.duas.org/Rajabamal/Rajab-daily-duas-combined.mp3',
         durationSec: 120
       }
     },
@@ -1051,11 +1051,11 @@ export const INITIAL_DUAS: Dua[] = [
     fullText: 'السَّلامُ عَلَيْكَ يَا أَبَا عَبْدِ اللَّهِ، السَّلامُ عَلَيْكَ يَا ابْنَ رَسُولِ اللَّهِ...',
     audioTracks: {
       abathar: {
-        url: 'https://archive.org/download/duas_arabic_audio_mp3/Dua_e_Alqamah.mp3',
+        url: 'https://mp3.duas.org/Ashura_dua.mp3',
         durationSec: 920
       },
       basim: {
-        url: 'https://archive.org/download/duas_arabic_audio_mp3/Dua_e_Alqamah.mp3',
+        url: 'https://mp3.duas.org/Ashura_dua.mp3',
         durationSec: 980
       }
     },

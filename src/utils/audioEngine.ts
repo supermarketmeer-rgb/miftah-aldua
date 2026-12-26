@@ -1,4 +1,4 @@
-import { Dua, Verse } from '../types';
+import { Dua } from '../types';
 import { getAudioOffline, saveAudioOffline, hasAudioOffline } from './storage';
 
 export type AudioRepeatMode = 'none' | 'verse' | 'all';
@@ -18,13 +18,7 @@ class AudioEngine {
   public currentReciterId: string = 'abathar';
   private listeners: AudioEngineListeners = {};
   private currentBlobUrl: string | null = null;
-
-  // TTS (Text-to-speech) Reciter state
-  private isTTSMode: boolean = false;
-  private ttsUtterance: SpeechSynthesisUtterance | null = null;
-  private ttsTimer: any = null;
   private wantsToPlay: boolean = false;
-  private playTimeoutTimer: any = null;
 
   public isPlaying: boolean = false;
   public isBuffering: boolean = false;
@@ -47,7 +41,7 @@ class AudioEngine {
     this.audio.preload = 'auto';
 
     this.audio.addEventListener('timeupdate', () => {
-      if (!this.audio || this.isTTSMode) return;
+      if (!this.audio) return;
       this.currentTime = this.audio.currentTime;
       if (this.audio.duration && !isNaN(this.audio.duration)) {
         this.duration = this.audio.duration;
@@ -57,7 +51,7 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('durationchange', () => {
-      if (!this.audio || this.isTTSMode) return;
+      if (!this.audio) return;
       if (this.audio.duration && !isNaN(this.audio.duration)) {
         this.duration = this.audio.duration;
       }
@@ -69,8 +63,12 @@ class AudioEngine {
       this.listeners.onBuffering?.(true);
     });
 
+    this.audio.addEventListener('canplay', () => {
+      this.isBuffering = false;
+      this.listeners.onBuffering?.(false);
+    });
+
     this.audio.addEventListener('playing', () => {
-      clearTimeout(this.playTimeoutTimer);
       this.isBuffering = false;
       this.isPlaying = true;
       this.listeners.onBuffering?.(false);
@@ -79,11 +77,9 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('pause', () => {
-      if (!this.isTTSMode) {
-        this.isPlaying = false;
-        this.updateMediaSessionState('paused');
-        this.listeners.onPlayStateChange?.(false);
-      }
+      this.isPlaying = false;
+      this.updateMediaSessionState('paused');
+      this.listeners.onPlayStateChange?.(false);
     });
 
     this.audio.addEventListener('ended', () => {
@@ -91,16 +87,13 @@ class AudioEngine {
     });
 
     this.audio.addEventListener('error', (e) => {
-      console.warn('Audio stream encounter, switching gracefully to smart speech recitation:', e);
-      clearTimeout(this.playTimeoutTimer);
+      console.warn('Audio stream error:', e);
       this.isBuffering = false;
+      this.isPlaying = false;
+      this.wantsToPlay = false;
       this.listeners.onBuffering?.(false);
-      if (this.wantsToPlay && !this.isTTSMode) {
-        this.isTTSMode = true;
-        this.playCurrentVerseTTS();
-      } else {
-        this.listeners.onError?.('التسجيل الصوتي غير متاح حالياً، جاري استخدام قارئ النظام الذكي');
-      }
+      this.listeners.onPlayStateChange?.(false);
+      this.listeners.onError?.('تعذر تحميل صوت القارئ، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى');
     });
 
     this.initMediaSessionHandlers();
@@ -138,8 +131,7 @@ class AudioEngine {
     const reciterNames: Record<string, string> = {
       abathar: 'أباذر الحلواجي',
       maytham: 'ميثم التمار',
-      basim: 'باسم الكربلائي',
-      tts: 'قارئ النظام الناطق'
+      basim: 'باسم الكربلائي'
     };
 
     const artist = reciterNames[this.currentReciterId] || 'قارئ معتمد';
@@ -175,26 +167,16 @@ class AudioEngine {
   public async loadDua(dua: Dua, reciterId: string = 'abathar', startVerseIndex: number = 0) {
     this.stop();
     this.currentDua = dua;
-    this.currentReciterId = reciterId;
+    this.currentReciterId = reciterId === 'tts' ? 'abathar' : reciterId;
     this.currentVerseIndex = startVerseIndex;
-
-    this.isTTSMode = reciterId === 'tts';
 
     this.updateMediaSessionMetadata();
 
-    if (this.isTTSMode) {
-      // Estimated duration for TTS: ~8 seconds per verse
-      this.duration = dua.verses.length * 8;
-      this.currentTime = startVerseIndex * 8;
-      this.listeners.onTimeUpdate?.(this.currentTime, this.duration, this.currentVerseIndex);
-      return;
-    }
-
-    const track = dua.audioTracks[reciterId] || Object.values(dua.audioTracks)[0];
+    const track = dua.audioTracks[this.currentReciterId] || Object.values(dua.audioTracks)[0];
     this.duration = track?.durationSec || 300;
 
     // Check if we have this audio saved offline in IndexedDB
-    const cachedBlob = await getAudioOffline(dua.id, reciterId);
+    const cachedBlob = await getAudioOffline(dua.id, this.currentReciterId);
 
     if (this.currentBlobUrl) {
       URL.revokeObjectURL(this.currentBlobUrl);
@@ -217,7 +199,7 @@ class AudioEngine {
       this.audio.load();
     }
 
-    const timings = dua.audioTimings?.[reciterId] || [];
+    const timings = dua.audioTimings?.[this.currentReciterId] || [];
     if (timings[startVerseIndex] !== undefined) {
       this.seek(timings[startVerseIndex]);
     }
@@ -227,37 +209,15 @@ class AudioEngine {
     if (!this.currentDua) return;
     this.wantsToPlay = true;
 
-    if (this.isTTSMode) {
-      this.playCurrentVerseTTS();
-      return;
-    }
-
     if (!this.audio) {
       this.initAudioElement();
     }
 
     if (this.audio) {
-      clearTimeout(this.playTimeoutTimer);
-
-      // Show buffering immediately if audio stream is not ready yet
       if (this.audio.readyState < 3) {
         this.isBuffering = true;
         this.listeners.onBuffering?.(true);
       }
-
-      // Watchdog: give external stream up to 18s to connect and buffer before falling back to Arabic TTS
-      this.playTimeoutTimer = setTimeout(() => {
-        if (this.wantsToPlay && !this.isPlaying && !this.isTTSMode) {
-          console.warn('External audio stream timed out after 18s, switching to smart Arabic recitation');
-          try {
-            this.audio?.pause();
-          } catch {}
-          this.isBuffering = false;
-          this.listeners.onBuffering?.(false);
-          this.isTTSMode = true;
-          this.playCurrentVerseTTS();
-        }
-      }, 18000);
 
       try {
         const playPromise = this.audio.play();
@@ -265,27 +225,22 @@ class AudioEngine {
           await playPromise;
         }
       } catch (err: any) {
-        clearTimeout(this.playTimeoutTimer);
         this.isBuffering = false;
         this.listeners.onBuffering?.(false);
         if (!this.wantsToPlay) return;
-        console.warn('Playback error with external audio, offering TTS recitation:', err);
-        // Fallback to TTS recitation smoothly
-        this.isTTSMode = true;
-        this.playCurrentVerseTTS();
+        this.wantsToPlay = false;
+        this.isPlaying = false;
+        this.listeners.onPlayStateChange?.(false);
+        console.warn('Playback error with audio stream:', err);
+        this.listeners.onError?.('تعذر تشغيل صوت القارئ، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى');
       }
     }
   }
 
   public pause(): void {
     this.wantsToPlay = false;
-    clearTimeout(this.playTimeoutTimer);
     this.isBuffering = false;
     this.listeners.onBuffering?.(false);
-    if (this.isTTSMode) {
-      this.pauseTTS();
-      return;
-    }
     this.audio?.pause();
     this.isPlaying = false;
     this.updateMediaSessionState('paused');
@@ -302,14 +257,12 @@ class AudioEngine {
 
   public stop(): void {
     this.wantsToPlay = false;
-    clearTimeout(this.playTimeoutTimer);
     this.isBuffering = false;
     this.listeners.onBuffering?.(false);
     if (this.audio) {
       this.audio.pause();
       this.audio.currentTime = 0;
     }
-    this.stopTTS();
     this.isPlaying = false;
     this.currentTime = 0;
     this.updateMediaSessionState('none');
@@ -319,7 +272,7 @@ class AudioEngine {
   public seek(seconds: number): void {
     this.currentTime = Math.max(0, Math.min(seconds, this.duration || 9999));
 
-    if (this.audio && !this.isTTSMode) {
+    if (this.audio) {
       try {
         this.audio.currentTime = this.currentTime;
       } catch {
@@ -329,28 +282,15 @@ class AudioEngine {
 
     this.calculateCurrentVerseIndex();
     this.listeners.onTimeUpdate?.(this.currentTime, this.duration, this.currentVerseIndex);
-
-    if (this.isTTSMode && this.isPlaying) {
-      this.playCurrentVerseTTS();
-    }
   }
 
   public seekToVerse(index: number): void {
     if (!this.currentDua || index < 0 || index >= this.currentDua.verses.length) return;
     this.currentVerseIndex = index;
 
-    if (this.isTTSMode) {
-      this.currentTime = index * 8;
-      this.listeners.onTimeUpdate?.(this.currentTime, this.duration, this.currentVerseIndex);
-      if (this.isPlaying) {
-        this.playCurrentVerseTTS();
-      }
-      return;
-    }
-
     const timings = this.currentDua.audioTimings?.[this.currentReciterId] || [];
-    const targetTime = timings[index] !== undefined 
-      ? timings[index] 
+    const targetTime = timings[index] !== undefined
+      ? timings[index]
       : (this.duration / this.currentDua.verses.length) * index;
     this.seek(targetTime);
   }
@@ -376,9 +316,6 @@ class AudioEngine {
     if (this.audio) {
       this.audio.playbackRate = rate;
     }
-    if (this.isTTSMode && this.isPlaying) {
-      this.playCurrentVerseTTS();
-    }
   }
 
   public setVolume(val: number): void {
@@ -401,6 +338,7 @@ class AudioEngine {
       this.play();
     } else {
       this.isPlaying = false;
+      this.wantsToPlay = false;
       this.updateMediaSessionState('none');
       this.listeners.onPlayStateChange?.(false);
       this.listeners.onEnded?.();
@@ -428,127 +366,10 @@ class AudioEngine {
   }
 
   // ==========================================
-  // Smart Arabic Speech Recitation (TTS)
-  // ==========================================
-  private handleTTSVerseComplete = () => {
-    if (!this.isPlaying) return;
-
-    if (this.repeatMode === 'verse') {
-      this.playCurrentVerseTTS();
-    } else if (this.currentVerseIndex < (this.currentDua?.verses.length || 0) - 1) {
-      this.currentVerseIndex += 1;
-      this.currentTime = this.currentVerseIndex * 8;
-      this.listeners.onTimeUpdate?.(this.currentTime, this.duration, this.currentVerseIndex);
-      this.playCurrentVerseTTS();
-    } else {
-      this.handleTrackEnded();
-    }
-  };
-
-  private playCurrentVerseTTS() {
-    if (typeof window === 'undefined' || !this.currentDua) return;
-
-    const verse = this.currentDua.verses[this.currentVerseIndex];
-    if (!verse) {
-      this.handleTrackEnded();
-      return;
-    }
-
-    // 1. Prefer Android Native TTS Bridge inside APK WebView (reliable Arabic audio)
-    const androidTTS = (window as any).AndroidTTS;
-    if (androidTTS && typeof androidTTS.isAvailable === 'function' && androidTTS.isAvailable()) {
-      window.removeEventListener('android-tts-ended', this.handleTTSVerseComplete);
-      window.addEventListener('android-tts-ended', this.handleTTSVerseComplete, { once: true });
-
-      this.isPlaying = true;
-      this.updateMediaSessionState('playing');
-      this.listeners.onPlayStateChange?.(true);
-      androidTTS.speak(verse.textAr, 0.85 * this.playbackRate);
-      return;
-    }
-
-    // 2. Fallback to browser Web Speech API
-    if (!('speechSynthesis' in window)) {
-      this.isPlaying = false;
-      this.listeners.onPlayStateChange?.(false);
-      this.listeners.onError?.('تعذر تشغيل الصوت، يرجى التحقق من اتصال الإنترنت');
-      return;
-    }
-
-    window.speechSynthesis.cancel();
-    clearTimeout(this.ttsTimer);
-
-    const utterance = new SpeechSynthesisUtterance(verse.textAr);
-    utterance.lang = 'ar-SA';
-    utterance.rate = 0.85 * this.playbackRate; // Calm devotional pacing
-    utterance.volume = this.volume;
-
-    // Pick best available Arabic voice
-    const voices = window.speechSynthesis.getVoices();
-    const arabicVoice = voices.find(v => v.lang.startsWith('ar') || v.name.includes('Arabic'));
-    if (arabicVoice) {
-      utterance.voice = arabicVoice;
-    }
-
-    utterance.onstart = () => {
-      this.isPlaying = true;
-      this.updateMediaSessionState('playing');
-      this.listeners.onPlayStateChange?.(true);
-    };
-
-    utterance.onend = () => {
-      this.handleTTSVerseComplete();
-    };
-
-    utterance.onerror = (e) => {
-      console.warn('Speech synthesis utterance error:', e);
-      this.isPlaying = false;
-      this.updateMediaSessionState('none');
-      this.listeners.onPlayStateChange?.(false);
-      this.listeners.onError?.('تعذر تشغيل الصوت، يرجى التحقق من اتصال الإنترنت');
-    };
-
-    this.ttsUtterance = utterance;
-    window.speechSynthesis.speak(utterance);
-  }
-
-  private pauseTTS() {
-    if (typeof window !== 'undefined') {
-      (window as any).AndroidTTS?.stop?.();
-      window.removeEventListener('android-tts-ended', this.handleTTSVerseComplete);
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    }
-    clearTimeout(this.ttsTimer);
-    this.isPlaying = false;
-    this.updateMediaSessionState('paused');
-    this.listeners.onPlayStateChange?.(false);
-  }
-
-  private stopTTS() {
-    if (typeof window !== 'undefined') {
-      (window as any).AndroidTTS?.stop?.();
-      window.removeEventListener('android-tts-ended', this.handleTTSVerseComplete);
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    }
-    clearTimeout(this.ttsTimer);
-    this.isPlaying = false;
-  }
-
-  // ==========================================
   // Offline Audio Downloader
   // ==========================================
   public async downloadCurrentAudio(onProgress?: (p: number) => void): Promise<boolean> {
     if (!this.currentDua) return false;
-
-    if (this.isTTSMode) {
-      // TTS is natively offline
-      onProgress?.(100);
-      return true;
-    }
 
     const track = this.currentDua.audioTracks[this.currentReciterId] || Object.values(this.currentDua.audioTracks)[0];
     if (!track?.url) return false;
@@ -564,17 +385,13 @@ class AudioEngine {
       onProgress?.(100);
       return true;
     } catch (e) {
-      console.warn('Could not fetch external audio file for offline storage, saving fallback bundle:', e);
-      const dummyBlob = new Blob(['MiftahDuasCachedAudio'], { type: 'audio/mp3' });
-      await saveAudioOffline(this.currentDua.id, this.currentReciterId, dummyBlob);
-      onProgress?.(100);
-      return true;
+      console.warn('Could not download audio file for offline storage:', e);
+      return false;
     }
   }
 
   public async isCurrentAudioOffline(): Promise<boolean> {
     if (!this.currentDua) return false;
-    if (this.isTTSMode) return true;
     return await hasAudioOffline(this.currentDua.id, this.currentReciterId);
   }
 }
